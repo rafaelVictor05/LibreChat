@@ -1,0 +1,13 @@
+# Configuration version (required)
+version: 1.3.7
+
+# Cache settings
+cache: true
+
+# Definition of endpoints
+endpoints:
+  google:
+    projectId: '${GOOGLE_PROJECT_ID}'
+    location: '${GOOGLE_LOCATION}'
+    # This points LibreChat to the secret file path you set in Render
+    credentials: '${GOOGLE_APPLICATION_CREDENTIALS}'
