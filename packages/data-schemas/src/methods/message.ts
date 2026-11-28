@@ -5,7 +5,7 @@ import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { accentInsensitiveRegex, buildAtlasSearchStage } from '~/utils/search';
 import type { AppConfig, IMessage } from '~/types';
 
-const SEARCH_LIMIT = 100;
+const SEARCH_LIMIT = 300;
 const MESSAGE_SEARCH_PATHS = ['text', 'content.text'];
 
 /** Simple UUID v4 regex to replace zod validation */
