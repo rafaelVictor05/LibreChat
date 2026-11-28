@@ -12,6 +12,11 @@ router.get('/enable', async function (req, res) {
     return res.send(false);
   }
 
+  /** Without MeiliSearch configured, search falls back to MongoDB queries */
+  if (!process.env.MEILI_HOST || !process.env.MEILI_MASTER_KEY) {
+    return res.send(true);
+  }
+
   try {
     const client = new MeiliSearch({
       host: process.env.MEILI_HOST,

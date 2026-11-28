@@ -1023,3 +1023,70 @@ describe('Message Operations', () => {
     });
   });
 });
+
+describe('searchMessages (MongoDB fallback)', () => {
+  const methods = () => createMessageMethods(mongoose);
+  const filter = (user: string) => ({ filter: `user = "${user}"` });
+
+  beforeEach(async () => {
+    await Message.deleteMany({});
+    await Message.create([
+      { messageId: 'm1', conversationId: 'c1', user: 'u1', text: 'Receita de Bolo de cenoura' },
+      {
+        messageId: 'm2',
+        conversationId: 'c2',
+        user: 'u1',
+        text: '',
+        content: [{ type: 'text', text: 'Agente falou sobre bolo (cenoura)' }],
+      },
+      { messageId: 'm3', conversationId: 'c3', user: 'u2', text: 'bolo do outro usuário' },
+    ]);
+  });
+
+  it('matches text and content parts case-insensitively, scoped to the user', async () => {
+    const result = (await methods().searchMessages('BOLO', filter('u1'))) as {
+      hits: Array<{ messageId: string; text: string }>;
+    };
+    const ids = result.hits.map((h) => h.messageId).sort();
+    expect(ids).toEqual(['m1', 'm2']);
+    expect(result.hits.find((h) => h.messageId === 'm2')?.text).toContain('Agente falou');
+  });
+
+  it('treats regex special characters literally', async () => {
+    const result = (await methods().searchMessages('(cenoura)', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(result.hits.map((h) => h.messageId)).toEqual(['m2']);
+  });
+
+  it('ignores accents in both directions', async () => {
+    await Message.create({
+      messageId: 'm4',
+      conversationId: 'c4',
+      user: 'u1',
+      text: 'Uma Função útil',
+    });
+    const plain = (await methods().searchMessages('funcao util', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(plain.hits.map((h) => h.messageId)).toEqual(['m4']);
+    const accented = (await methods().searchMessages('cenôura', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(accented.hits).toHaveLength(2);
+  });
+
+  it('falls back to regex when Atlas Search returns no results (e.g. missing index)', async () => {
+    const spy = jest.spyOn(Message, 'aggregate').mockResolvedValueOnce([]);
+    const result = (await methods().searchMessages('cenoura', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(result.hits.map((h) => h.messageId).sort()).toEqual(['m1', 'm2']);
+    spy.mockRestore();
+  });
+
+  it('requires a user filter', async () => {
+    await expect(methods().searchMessages('bolo', {})).rejects.toThrow('user filter');
+  });
+});

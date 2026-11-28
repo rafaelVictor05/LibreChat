@@ -1,6 +1,7 @@
 import type { FilterQuery, Model, SortOrder } from 'mongoose';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { accentInsensitiveRegex, buildAtlasSearchStage } from '~/utils/search';
 import logger from '~/config/winston';
 import type { AppConfig, IConversation } from '~/types';
 import type { MessageMethods } from './message';
@@ -241,6 +242,30 @@ export function createConversationMethods(
   }
 
   /**
+   * Title filter used when MeiliSearch is not configured: Atlas Search when it finds matches,
+   * otherwise an accent-insensitive regex (Atlas returns no results for a missing index).
+   */
+  async function buildTitleSearchFilter(
+    user: string,
+    term: string,
+  ): Promise<FilterQuery<IConversation>> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    try {
+      const matches = await Conversation.aggregate<{ conversationId: string }>([
+        buildAtlasSearchStage(term, ['title'], user),
+        { $limit: 500 },
+        { $project: { _id: 0, conversationId: 1 } },
+      ]);
+      if (matches.length) {
+        return { conversationId: { $in: matches.map((m) => m.conversationId) } };
+      }
+    } catch (error) {
+      logger.warn('[getConvosByCursor] Atlas Search unavailable, using regex fallback', error);
+    }
+    return { title: accentInsensitiveRegex(term) };
+  }
+
+  /**
    * Retrieves conversations using cursor-based pagination.
    */
   async function getConvosByCursor(
@@ -281,7 +306,10 @@ export function createConversationMethods(
       $or: [{ expiredAt: null }, { expiredAt: { $exists: false } }],
     } as FilterQuery<IConversation>);
 
-    if (search) {
+    const hasMeili = typeof (Conversation as { meiliSearch?: unknown }).meiliSearch === 'function';
+    if (search && !hasMeili) {
+      filters.push(await buildTitleSearchFilter(user, search.trim()));
+    } else if (search) {
       try {
         const meiliResults = await (
           Conversation as unknown as {

@@ -2,7 +2,11 @@ import type { DeleteResult, FilterQuery, Model } from 'mongoose';
 import logger from '~/config/winston';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { accentInsensitiveRegex, buildAtlasSearchStage } from '~/utils/search';
 import type { AppConfig, IMessage } from '~/types';
+
+const SEARCH_LIMIT = 100;
+const MESSAGE_SEARCH_PATHS = ['text', 'content.text'];
 
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,7 +52,7 @@ export interface MessageMethods {
   ): Promise<{ messages: IMessage[]; nextCursor: string | null }>;
   searchMessages(
     query: string,
-    searchOptions: Partial<IMessage>,
+    searchOptions: { filter?: string },
     hydrate?: boolean,
   ): Promise<unknown>;
   deleteMessages(filter: FilterQuery<IMessage>): Promise<DeleteResult>;
@@ -366,6 +370,63 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
     return { messages, nextCursor };
   }
 
+  async function findMessagesWithAtlasSearch(term: string, user: string): Promise<IMessage[]> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    return Message.aggregate<IMessage>([
+      buildAtlasSearchStage(term, MESSAGE_SEARCH_PATHS, user),
+      { $limit: SEARCH_LIMIT },
+    ]);
+  }
+
+  async function findMessagesWithRegex(term: string, user: string): Promise<IMessage[]> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const regex = accentInsensitiveRegex(term);
+    return Message.find({ user, $or: MESSAGE_SEARCH_PATHS.map((path) => ({ [path]: regex })) })
+      .sort({ createdAt: -1 })
+      .limit(SEARCH_LIMIT)
+      .lean();
+  }
+
+  /**
+   * Fallback used when MeiliSearch is not configured. Tries Atlas Search (accent-insensitive,
+   * stemmed, typo-tolerant, ranked by relevance). Atlas returns no results (not an error) for a
+   * missing index, so an empty result or an error falls back to an accent-insensitive regex.
+   * Returns the same `{ hits }` shape as MeiliSearch.
+   */
+  async function searchMessagesInMongo(query: string, searchOptions: Record<string, unknown>) {
+    const filter = typeof searchOptions.filter === 'string' ? searchOptions.filter : '';
+    const user = /user = "([^"]+)"/.exec(filter)?.[1];
+    if (!user) {
+      throw new Error('[searchMessagesInMongo] A user filter is required');
+    }
+    const term = query.trim();
+    if (!term) {
+      return { hits: [] };
+    }
+
+    let messages: IMessage[] = [];
+    try {
+      messages = await findMessagesWithAtlasSearch(term, user);
+    } catch (error) {
+      logger.warn('[searchMessagesInMongo] Atlas Search unavailable, using regex fallback', error);
+    }
+    if (!messages.length) {
+      messages = await findMessagesWithRegex(term, user);
+    }
+
+    const hits = messages.map((message) => {
+      let text = message.text;
+      if (!text && Array.isArray(message.content)) {
+        text = message.content
+          .map((part) => (part as { text?: unknown })?.text)
+          .filter((t): t is string => typeof t === 'string')
+          .join('\n');
+      }
+      return { ...message, text: text ?? '' };
+    });
+    return { hits };
+  }
+
   /**
    * Performs a MeiliSearch query on the Message collection.
    * Requires the meilisearch plugin to be registered on the Message model.
@@ -379,7 +440,7 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
       meiliSearch?: (q: string, opts: Record<string, unknown>, h?: boolean) => Promise<unknown>;
     };
     if (typeof Message.meiliSearch !== 'function') {
-      throw new Error('MeiliSearch plugin not registered on Message model');
+      return searchMessagesInMongo(query, searchOptions);
     }
     return Message.meiliSearch(query, searchOptions, hydrate);
   }

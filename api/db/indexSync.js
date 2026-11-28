@@ -310,7 +310,7 @@ async function performSync(flowManager, flowId, flowType) {
  * Main index sync function that uses FlowStateManager to prevent concurrent execution
  */
 async function indexSync() {
-  if (!searchEnabled) {
+  if (!searchEnabled || !process.env.MEILI_HOST || !process.env.MEILI_MASTER_KEY) {
     return;
   }
 

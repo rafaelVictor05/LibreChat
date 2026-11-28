@@ -954,4 +954,31 @@ describe('Conversation Operations', () => {
       expect(doc?.tenantId).toBe('real-tenant');
     });
   });
+
+  describe('getConvosByCursor search without MeiliSearch', () => {
+    beforeEach(async () => {
+      await Conversation.deleteMany({});
+      delete (Conversation as { meiliSearch?: unknown }).meiliSearch;
+      await Conversation.create([
+        {
+          conversationId: 'c1',
+          user: 'u1',
+          title: 'Plano de viagem (Lisboa)',
+          endpoint: EModelEndpoint.openAI,
+        },
+        { conversationId: 'c2', user: 'u1', title: 'Receitas', endpoint: EModelEndpoint.openAI },
+        {
+          conversationId: 'c3',
+          user: 'u2',
+          title: 'Viagem do outro',
+          endpoint: EModelEndpoint.openAI,
+        },
+      ]);
+    });
+
+    it('filters by title with a literal, case-insensitive match', async () => {
+      const result = await getConvosByCursor('u1', { search: 'VIAGEM (lisboa' });
+      expect(result?.conversations.map((c) => c.conversationId)).toEqual(['c1']);
+    });
+  });
 });
