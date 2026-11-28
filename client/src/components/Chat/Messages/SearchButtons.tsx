@@ -1,5 +1,5 @@
 import { Link } from 'lucide-react';
-import { useRecoilValue } from 'recoil';
+import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import type { TMessage, TConversation } from 'librechat-data-provider';
@@ -13,6 +13,7 @@ export default function SearchButtons({ message }: { message: TMessage }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const search = useRecoilValue(store.search);
+  const setSearchTarget = useSetRecoilState(store.searchTargetMessageId);
   const { navigateToConvo } = useNavigateToConvo();
   const conversationId = message.conversationId ?? '';
 
@@ -39,6 +40,7 @@ export default function SearchButtons({ message }: { message: TMessage }) {
     }
 
     document.title = title;
+    setSearchTarget(message.messageId);
     navigateToConvo(
       cachedConvo ??
         ({

@@ -19,6 +19,13 @@ export const search = atom<SearchState>({
   },
 });
 
+/** Message a search result was opened for; its branch is shown once the conversation renders */
+export const searchTargetMessageId = atom<string | null>({
+  key: 'searchTargetMessageId',
+  default: null,
+});
+
 export default {
   search,
+  searchTargetMessageId,
 };

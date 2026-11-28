@@ -1,9 +1,10 @@
-import { useRecoilState } from 'recoil';
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useRef } from 'react';
 import { isAssistantsEndpoint } from 'librechat-data-provider';
+import { useRecoilState, useRecoilCallback, useSetRecoilState } from 'recoil';
 import type { TMessage } from 'librechat-data-provider';
 import type { TMessageProps } from '~/common';
 import MessageContent from '~/components/Messages/MessageContent';
+import { findBranchIndex, scrollToMessage } from '~/utils';
 import MessageParts from './MessageParts';
 import Message from './Message';
 import store from '~/store';
@@ -24,10 +25,43 @@ export default function MultiMessage({
     [messagesTree?.length, setSiblingIdx],
   );
 
+  const treeRef = useRef(messagesTree);
+  treeRef.current = messagesTree;
+  const setSearchTarget = useSetRecoilState(store.searchTargetMessageId);
+  const getSearchTarget = useRecoilCallback(
+    ({ snapshot }) =>
+      () =>
+        snapshot.getLoadable(store.searchTargetMessageId).getValue(),
+    [],
+  );
+
+  /** Selects the branch leading to an opened search result; returns whether one was selected */
+  const applySearchTarget = useCallback((): boolean => {
+    const tree = treeRef.current ?? [];
+    const targetId = getSearchTarget();
+    const branchIdx = targetId ? findBranchIndex(tree, targetId) : -1;
+    if (!targetId || branchIdx < 0) {
+      return false;
+    }
+    setSiblingIdx(tree.length - branchIdx - 1);
+    if (tree[branchIdx].messageId === targetId) {
+      setSearchTarget(null);
+      scrollToMessage(targetId);
+    }
+    return true;
+  }, [getSearchTarget, setSearchTarget, setSiblingIdx]);
+
   useEffect(() => {
     // reset siblingIdx when the tree changes, mostly when a new message is submitting.
-    setSiblingIdx(0);
-  }, [messagesTree?.length, setSiblingIdx]);
+    if (!applySearchTarget()) {
+      setSiblingIdx(0);
+    }
+  }, [messagesTree?.length, setSiblingIdx, applySearchTarget]);
+
+  useEffect(() => {
+    // this instance is reused when an ancestor switches branch, so re-apply on a new parent
+    applySearchTarget();
+  }, [messageId, applySearchTarget]);
 
   useEffect(() => {
     if (messagesTree?.length && siblingIdx >= messagesTree.length) {
