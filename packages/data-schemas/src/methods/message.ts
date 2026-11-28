@@ -389,8 +389,9 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
 
   /**
    * Fallback used when MeiliSearch is not configured. Tries Atlas Search (accent-insensitive,
-   * stemmed, typo-tolerant, ranked by relevance); if the index is missing or the server is not
-   * Atlas, falls back to an accent-insensitive regex. Returns the same `{ hits }` shape as MeiliSearch.
+   * stemmed, typo-tolerant, ranked by relevance). Atlas returns no results (not an error) for a
+   * missing index, so an empty result or an error falls back to an accent-insensitive regex.
+   * Returns the same `{ hits }` shape as MeiliSearch.
    */
   async function searchMessagesInMongo(query: string, searchOptions: Record<string, unknown>) {
     const filter = typeof searchOptions.filter === 'string' ? searchOptions.filter : '';
@@ -403,11 +404,13 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
       return { hits: [] };
     }
 
-    let messages: IMessage[];
+    let messages: IMessage[] = [];
     try {
       messages = await findMessagesWithAtlasSearch(term, user);
     } catch (error) {
       logger.warn('[searchMessagesInMongo] Atlas Search unavailable, using regex fallback', error);
+    }
+    if (!messages.length) {
       messages = await findMessagesWithRegex(term, user);
     }
 

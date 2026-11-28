@@ -242,8 +242,8 @@ export function createConversationMethods(
   }
 
   /**
-   * Title filter used when MeiliSearch is not configured: Atlas Search when available,
-   * otherwise an accent-insensitive regex.
+   * Title filter used when MeiliSearch is not configured: Atlas Search when it finds matches,
+   * otherwise an accent-insensitive regex (Atlas returns no results for a missing index).
    */
   async function buildTitleSearchFilter(
     user: string,
@@ -256,11 +256,13 @@ export function createConversationMethods(
         { $limit: 500 },
         { $project: { _id: 0, conversationId: 1 } },
       ]);
-      return { conversationId: { $in: matches.map((m) => m.conversationId) } };
+      if (matches.length) {
+        return { conversationId: { $in: matches.map((m) => m.conversationId) } };
+      }
     } catch (error) {
       logger.warn('[getConvosByCursor] Atlas Search unavailable, using regex fallback', error);
-      return { title: accentInsensitiveRegex(term) };
     }
+    return { title: accentInsensitiveRegex(term) };
   }
 
   /**

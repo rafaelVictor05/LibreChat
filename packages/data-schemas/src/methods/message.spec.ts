@@ -1076,6 +1076,16 @@ describe('searchMessages (MongoDB fallback)', () => {
     expect(accented.hits).toHaveLength(2);
   });
 
+  it('falls back to regex when Atlas Search returns no results (e.g. missing index)', async () => {
+    const spy = jest.spyOn(Message, 'aggregate').mockResolvedValueOnce([]);
+    const result = (await methods().searchMessages('cenoura', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(result.hits.map((h) => h.messageId).sort()).toEqual(['m1', 'm2']);
+    spy.mockRestore();
+  });
+
   it('requires a user filter', async () => {
     await expect(methods().searchMessages('bolo', {})).rejects.toThrow('user filter');
   });
