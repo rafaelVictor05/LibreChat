@@ -309,3 +309,40 @@ export const createDualMessageContent = (
   // that will be replaced by real content with proper types from the server
   return [primaryContent, addedContent] as unknown as TMessageContentParts[];
 };
+
+const containsMessage = (message: TMessage, targetId: string): boolean =>
+  message.messageId === targetId ||
+  (message.children ?? []).some((child) => containsMessage(child, targetId));
+
+/** Index of the sibling whose subtree contains `targetId`, or -1 if none does */
+export const findBranchIndex = (siblings: TMessage[], targetId: string): number =>
+  siblings.findIndex((sibling) => containsMessage(sibling, targetId));
+
+const HIGHLIGHT_MS = 2500;
+const SCROLL_RETRY_MS = 200;
+const SCROLL_MAX_TRIES = 15;
+
+/**
+ * Scrolls a rendered message into view and briefly outlines it. Retries while the
+ * message mounts, and waits past the initial scroll-to-bottom on conversation load.
+ */
+export const scrollToMessage = (messageId: string, attempt = 0) => {
+  const element = document.getElementById(messageId);
+  if (!element) {
+    if (attempt < SCROLL_MAX_TRIES) {
+      setTimeout(() => scrollToMessage(messageId, attempt + 1), SCROLL_RETRY_MS);
+    }
+    return;
+  }
+  setTimeout(() => {
+    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    element.style.outline = '2px solid #facc15';
+    element.style.outlineOffset = '4px';
+    element.style.borderRadius = '8px';
+    setTimeout(() => {
+      element.style.outline = '';
+      element.style.outlineOffset = '';
+      element.style.borderRadius = '';
+    }, HIGHLIGHT_MS);
+  }, SCROLL_RETRY_MS * 3);
+};

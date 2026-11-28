@@ -1,6 +1,6 @@
 import type { TMessage } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
-import { getMessageAriaLabel, getHeaderPrefixForScreenReader } from '../messages';
+import { getMessageAriaLabel, getHeaderPrefixForScreenReader, findBranchIndex } from '../messages';
 
 const translations: Record<string, string> = {
   com_endpoint_message: 'Message',
@@ -78,5 +78,22 @@ describe('getHeaderPrefixForScreenReader', () => {
   it('omits number when depth is negative', () => {
     const msg = makeMessage({ isCreatedByUser: false, depth: -5 });
     expect(getHeaderPrefixForScreenReader(msg, localize)).toBe('Response: ');
+  });
+});
+
+describe('findBranchIndex', () => {
+  const node = (messageId: string, children: TMessage[] = []) =>
+    ({ messageId, children }) as unknown as TMessage;
+
+  const siblings = [node('a', [node('a1'), node('a2', [node('a2x')])]), node('b', [node('b1')])];
+
+  it('returns the sibling whose subtree contains the target', () => {
+    expect(findBranchIndex(siblings, 'a2x')).toBe(0);
+    expect(findBranchIndex(siblings, 'b1')).toBe(1);
+    expect(findBranchIndex(siblings, 'b')).toBe(1);
+  });
+
+  it('returns -1 when the target is not in any branch', () => {
+    expect(findBranchIndex(siblings, 'missing')).toBe(-1);
   });
 });
