@@ -1,3 +1,5 @@
+import type { FilterQuery, Model, PipelineStage } from 'mongoose';
+import logger from '~/config/winston';
 import { escapeRegExp } from './string';
 
 /** Name of the Atlas Search index expected on `messages` and `conversations` */
@@ -159,4 +161,122 @@ export function snippetFromText(text: string, regex: RegExp): SnippetSegment[] {
     { text: match[0], hit: true },
     { text: text.slice(end), hit: false },
   ]);
+}
+
+/** Letters and digits (including Latin accented letters) that delimit whole words */
+const WORD_CHARS = '0-9A-Za-zÀ-ÖØ-öø-ÿ';
+
+/** A search query split into quoted phrases (matched exactly) and the remaining free text */
+export interface ParsedSearchQuery {
+  phrases: string[];
+  text: string;
+}
+
+/** Splits `"exact phrase" other words` into its quoted phrases and free text */
+export function parseSearchQuery(query: string): ParsedSearchQuery {
+  const phrases: string[] = [];
+  const text = query
+    .replace(/"([^"]*)"/g, (_match, phrase: string) => {
+      const trimmed = phrase.trim();
+      if (trimmed) {
+        phrases.push(trimmed);
+      }
+      return ' ';
+    })
+    .replace(/"/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { phrases, text };
+}
+
+/**
+ * Whole-word regex for a quoted phrase: no stemming or typo tolerance, still case- and
+ * accent-insensitive, and any whitespace between its words.
+ */
+export function exactPhraseRegex(phrase: string): RegExp {
+  const words = accentInsensitiveRegex(phrase.replace(/\s+/g, ' ')).source.replace(
+    / /g,
+    String.raw`\s+`,
+  );
+  return new RegExp(`(?<![${WORD_CHARS}])${words}(?![${WORD_CHARS}])`, 'i');
+}
+
+const matchAnyPath = (paths: string[], regex: RegExp) => ({
+  $or: paths.map((path) => ({ [path]: regex })),
+});
+
+interface SearchDocumentsOptions {
+  limit: number;
+  /** Include Atlas Search `highlights` in each result */
+  highlight?: boolean;
+  /** Fields to return; full documents when omitted */
+  fields?: string[];
+}
+
+export interface SearchDocumentsResult<T> {
+  docs: T[];
+  /** Regex locating the match in a document's text, for snippets */
+  snippetRegex: RegExp | null;
+}
+
+/**
+ * Searches a user's documents without MeiliSearch. Quoted phrases must match exactly (whole
+ * words); the remaining text goes through Atlas Search (ranked, stemmed, typo-tolerant).
+ * Atlas returns no results (not an error) for a missing index, so an empty result or an
+ * error falls back to literal, accent-insensitive regex matching.
+ */
+export async function searchDocuments<D, T = D>(
+  model: Model<D>,
+  user: string,
+  query: string,
+  paths: string[],
+  { limit, highlight = false, fields }: SearchDocumentsOptions,
+): Promise<SearchDocumentsResult<T>> {
+  const { phrases, text } = parseSearchQuery(query);
+  if (!phrases.length && !text) {
+    return { docs: [], snippetRegex: null };
+  }
+
+  const phraseFilters = phrases.map((phrase) => matchAnyPath(paths, exactPhraseRegex(phrase)));
+  const snippetRegex = phrases.length ? exactPhraseRegex(phrases[0]) : accentInsensitiveRegex(text);
+
+  if (text) {
+    try {
+      const projection = fields ? Object.fromEntries(fields.map((field) => [field, 1])) : null;
+      const pipeline = [
+        buildAtlasSearchStage(text, paths, user, highlight),
+        ...(phraseFilters.length ? [{ $match: { $and: phraseFilters } }] : []),
+        { $limit: limit },
+        ...(projection
+          ? [
+              {
+                $project: {
+                  _id: 0,
+                  ...projection,
+                  ...(highlight ? { highlights: { $meta: 'searchHighlights' } } : {}),
+                },
+              },
+            ]
+          : []),
+      ] as PipelineStage[];
+      const docs = await model.aggregate<T>(pipeline);
+      if (docs.length) {
+        return { docs, snippetRegex };
+      }
+    } catch (error) {
+      logger.warn('[searchDocuments] Atlas Search unavailable, using regex fallback', error);
+    }
+  }
+
+  const filters = [
+    ...phraseFilters,
+    ...(text ? [matchAnyPath(paths, accentInsensitiveRegex(text))] : []),
+  ];
+  const regexQuery: Record<string, unknown> = { user, $and: filters };
+  const find = model
+    .find(regexQuery as FilterQuery<D>)
+    .sort({ createdAt: -1 })
+    .limit(limit);
+  const docs = await (fields ? find.select(fields.join(' ')) : find).lean<T[]>();
+  return { docs, snippetRegex };
 }

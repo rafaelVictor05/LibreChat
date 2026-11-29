@@ -1,4 +1,11 @@
-import { trimSnippet, snippetFromText, snippetFromHighlights, getMessageText } from './search';
+import {
+  trimSnippet,
+  getMessageText,
+  snippetFromText,
+  parseSearchQuery,
+  exactPhraseRegex,
+  snippetFromHighlights,
+} from './search';
 
 describe('search snippets', () => {
   it('collapses whitespace and returns nothing without a hit', () => {
@@ -64,5 +71,26 @@ describe('search snippets', () => {
     expect(
       getMessageText({ text: '', content: [{ text: 'a' }, { think: 'x' }, { text: 'b' }] }),
     ).toBe('a\nb');
+  });
+});
+
+describe('quoted (exact) search', () => {
+  it('splits quoted phrases from free text', () => {
+    expect(parseSearchQuery('"painal"  tsunade "a b" ')).toEqual({
+      phrases: ['painal', 'a b'],
+      text: 'tsunade',
+    });
+    expect(parseSearchQuery('sem aspas')).toEqual({ phrases: [], text: 'sem aspas' });
+    expect(parseSearchQuery('"" "aberta')).toEqual({ phrases: [], text: 'aberta' });
+  });
+
+  it('matches whole words only, ignoring case and accents but not typos', () => {
+    const regex = exactPhraseRegex('painal');
+    expect(regex.test('some Painal, ok')).toBe(true);
+    expect(regex.test('painel')).toBe(false);
+    expect(regex.test('painalzinho')).toBe(false);
+    expect(exactPhraseRegex('ana').test('banana')).toBe(false);
+    expect(exactPhraseRegex('funcao util').test('uma Função\n útil')).toBe(true);
+    expect(exactPhraseRegex('é').test('café')).toBe(false);
   });
 });

@@ -1086,6 +1086,23 @@ describe('searchMessages (MongoDB fallback)', () => {
     spy.mockRestore();
   });
 
+  it('matches quoted terms as exact whole words', async () => {
+    await Message.create([
+      { messageId: 'p1', conversationId: 'c5', user: 'u1', text: 'quero painal agora' },
+      { messageId: 'p2', conversationId: 'c6', user: 'u1', text: 'abre o painel' },
+      { messageId: 'p3', conversationId: 'c7', user: 'u1', text: 'painalzinho' },
+    ]);
+    const result = (await methods().searchMessages('"painal"', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(result.hits.map((h) => h.messageId)).toEqual(['p1']);
+
+    const mixed = (await methods().searchMessages('"painal" quero', filter('u1'))) as {
+      hits: Array<{ messageId: string }>;
+    };
+    expect(mixed.hits.map((h) => h.messageId)).toEqual(['p1']);
+  });
+
   it('requires a user filter', async () => {
     await expect(methods().searchMessages('bolo', {})).rejects.toThrow('user filter');
   });
