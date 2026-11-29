@@ -2,11 +2,14 @@ import type { DeleteResult, FilterQuery, Model } from 'mongoose';
 import logger from '~/config/winston';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { accentInsensitiveRegex, buildAtlasSearchStage } from '~/utils/search';
+import {
+  SEARCH_LIMIT,
+  getMessageText,
+  MESSAGE_SEARCH_PATHS,
+  buildAtlasSearchStage,
+  accentInsensitiveRegex,
+} from '~/utils/search';
 import type { AppConfig, IMessage } from '~/types';
-
-const SEARCH_LIMIT = 300;
-const MESSAGE_SEARCH_PATHS = ['text', 'content.text'];
 
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -414,16 +417,7 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
       messages = await findMessagesWithRegex(term, user);
     }
 
-    const hits = messages.map((message) => {
-      let text = message.text;
-      if (!text && Array.isArray(message.content)) {
-        text = message.content
-          .map((part) => (part as { text?: unknown })?.text)
-          .filter((t): t is string => typeof t === 'string')
-          .join('\n');
-      }
-      return { ...message, text: text ?? '' };
-    });
+    const hits = messages.map((message) => ({ ...message, text: getMessageText(message) }));
     return { hits };
   }
 

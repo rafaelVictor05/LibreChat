@@ -980,5 +980,27 @@ describe('Conversation Operations', () => {
       const result = await getConvosByCursor('u1', { search: 'VIAGEM (lisboa' });
       expect(result?.conversations.map((c) => c.conversationId)).toEqual(['c1']);
     });
+
+    it('also lists conversations whose messages match, with a snippet of the match', async () => {
+      const Message = mongoose.models.Message;
+      await Message.deleteMany({});
+      await Message.create([
+        { messageId: 'm1', conversationId: 'c2', user: 'u1', text: 'Bolo de cenoura com Função' },
+        { messageId: 'm2', conversationId: 'c3', user: 'u2', text: 'funcao de outro usuario' },
+      ]);
+
+      const result = await getConvosByCursor('u1', { search: 'funcao' });
+      expect(result?.conversations.map((c) => c.conversationId)).toEqual(['c2']);
+      expect(result?.conversations[0].searchMatch).toEqual({
+        messageId: 'm1',
+        snippet: [
+          { text: 'Bolo de cenoura com ', hit: false },
+          { text: 'Função', hit: true },
+        ],
+      });
+
+      const byTitle = await getConvosByCursor('u1', { search: 'receitas' });
+      expect(byTitle?.conversations[0].searchMatch).toBeUndefined();
+    });
   });
 });

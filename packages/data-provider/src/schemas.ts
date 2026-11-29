@@ -953,9 +953,14 @@ export type TSetOption = (
   param: number | string,
 ) => (newValue: number | string | boolean | string[] | Partial<TPreset>) => void;
 
+/** Snippet of a message matching a conversation search; `hit` marks the matched term */
+export type TSearchSnippetSegment = { text: string; hit: boolean };
+
 export type TConversation = z.infer<typeof tConversationSchema> & {
   presetOverride?: Partial<TPreset>;
   disableParams?: boolean;
+  /** Set on conversations listed by a search whose messages matched the query */
+  searchMatch?: { messageId: string; snippet: TSearchSnippetSegment[] };
 };
 
 export const tSharedLinkSchema = z.object({
