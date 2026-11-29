@@ -5,9 +5,8 @@ import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import {
   SEARCH_LIMIT,
   getMessageText,
+  searchDocuments,
   MESSAGE_SEARCH_PATHS,
-  buildAtlasSearchStage,
-  accentInsensitiveRegex,
 } from '~/utils/search';
 import type { AppConfig, IMessage } from '~/types';
 
@@ -373,28 +372,10 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
     return { messages, nextCursor };
   }
 
-  async function findMessagesWithAtlasSearch(term: string, user: string): Promise<IMessage[]> {
-    const Message = mongoose.models.Message as Model<IMessage>;
-    return Message.aggregate<IMessage>([
-      buildAtlasSearchStage(term, MESSAGE_SEARCH_PATHS, user),
-      { $limit: SEARCH_LIMIT },
-    ]);
-  }
-
-  async function findMessagesWithRegex(term: string, user: string): Promise<IMessage[]> {
-    const Message = mongoose.models.Message as Model<IMessage>;
-    const regex = accentInsensitiveRegex(term);
-    return Message.find({ user, $or: MESSAGE_SEARCH_PATHS.map((path) => ({ [path]: regex })) })
-      .sort({ createdAt: -1 })
-      .limit(SEARCH_LIMIT)
-      .lean();
-  }
-
   /**
-   * Fallback used when MeiliSearch is not configured. Tries Atlas Search (accent-insensitive,
-   * stemmed, typo-tolerant, ranked by relevance). Atlas returns no results (not an error) for a
-   * missing index, so an empty result or an error falls back to an accent-insensitive regex.
-   * Returns the same `{ hits }` shape as MeiliSearch.
+   * Fallback used when MeiliSearch is not configured (see `searchDocuments`: quoted phrases
+   * match exactly, the rest via Atlas Search or regex). Returns the same `{ hits }` shape as
+   * MeiliSearch.
    */
   async function searchMessagesInMongo(query: string, searchOptions: Record<string, unknown>) {
     const filter = typeof searchOptions.filter === 'string' ? searchOptions.filter : '';
@@ -402,20 +383,15 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
     if (!user) {
       throw new Error('[searchMessagesInMongo] A user filter is required');
     }
-    const term = query.trim();
-    if (!term) {
-      return { hits: [] };
-    }
 
-    let messages: IMessage[] = [];
-    try {
-      messages = await findMessagesWithAtlasSearch(term, user);
-    } catch (error) {
-      logger.warn('[searchMessagesInMongo] Atlas Search unavailable, using regex fallback', error);
-    }
-    if (!messages.length) {
-      messages = await findMessagesWithRegex(term, user);
-    }
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const { docs: messages } = await searchDocuments<IMessage>(
+      Message,
+      user,
+      query,
+      MESSAGE_SEARCH_PATHS,
+      { limit: SEARCH_LIMIT },
+    );
 
     const hits = messages.map((message) => ({ ...message, text: getMessageText(message) }));
     return { hits };

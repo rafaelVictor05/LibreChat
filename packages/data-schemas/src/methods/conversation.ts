@@ -5,16 +5,17 @@ import {
   SEARCH_LIMIT,
   getMessageText,
   snippetFromText,
+  searchDocuments,
   MESSAGE_SEARCH_PATHS,
-  buildAtlasSearchStage,
   snippetFromHighlights,
-  accentInsensitiveRegex,
 } from '~/utils/search';
 import logger from '~/config/winston';
 import type { AtlasHighlight, SearchMatch, SnippetSegment } from '~/utils/search';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { MessageMethods } from './message';
 import type { DeleteResult } from 'mongoose';
+
+const TITLE_SEARCH_LIMIT = 500;
 
 /** A conversation listed by a search, with the message that matched (if any) */
 export type SearchedConversation = IConversation & { searchMatch?: SearchMatch };
@@ -257,28 +258,20 @@ export function createConversationMethods(
     }
   }
 
-  /**
-   * Title filter used when MeiliSearch is not configured: Atlas Search when it finds matches,
-   * otherwise an accent-insensitive regex (Atlas returns no results for a missing index).
-   */
+  /** Title filter used when MeiliSearch is not configured (see `searchDocuments`) */
   async function buildTitleSearchFilter(
     user: string,
     term: string,
   ): Promise<FilterQuery<IConversation>> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    try {
-      const matches = await Conversation.aggregate<{ conversationId: string }>([
-        buildAtlasSearchStage(term, ['title'], user),
-        { $limit: 500 },
-        { $project: { _id: 0, conversationId: 1 } },
-      ]);
-      if (matches.length) {
-        return { conversationId: { $in: matches.map((m) => m.conversationId) } };
-      }
-    } catch (error) {
-      logger.warn('[getConvosByCursor] Atlas Search unavailable, using regex fallback', error);
-    }
-    return { title: accentInsensitiveRegex(term) };
+    const { docs } = await searchDocuments<IConversation, { conversationId: string }>(
+      Conversation,
+      user,
+      term,
+      ['title'],
+      { limit: TITLE_SEARCH_LIMIT, fields: ['conversationId'] },
+    );
+    return { conversationId: { $in: docs.map((doc) => doc.conversationId) } };
   }
 
   /** Keeps the first (best-ranked) matching message of each conversation */
@@ -300,41 +293,29 @@ export function createConversationMethods(
   }
 
   /**
-   * Conversations whose messages match `term`, mapped to their best match and a snippet:
-   * Atlas Search (ranked, with highlights) when it finds matches, otherwise regex.
+   * Conversations whose messages match `term`, mapped to their best match and a snippet
+   * (from Atlas Search highlights, or around the regex match).
    */
   async function findMessageMatches(user: string, term: string): Promise<Map<string, SearchMatch>> {
     const Message = mongoose.models.Message as Model<IMessage>;
-    try {
-      const messages = await Message.aggregate<MatchedMessage>([
-        buildAtlasSearchStage(term, MESSAGE_SEARCH_PATHS, user, true),
-        { $limit: SEARCH_LIMIT },
-        {
-          $project: {
-            _id: 0,
-            conversationId: 1,
-            messageId: 1,
-            highlights: { $meta: 'searchHighlights' },
-          },
-        },
-      ]);
-      if (messages.length) {
-        return toMatchMap(messages, (message) => snippetFromHighlights(message.highlights ?? []));
-      }
-    } catch (error) {
-      logger.warn('[getConvosByCursor] Atlas Search unavailable, using regex fallback', error);
-    }
-
-    const regex = accentInsensitiveRegex(term);
-    const messages = await Message.find({
+    const { docs, snippetRegex } = await searchDocuments<IMessage, MatchedMessage>(
+      Message,
       user,
-      $or: MESSAGE_SEARCH_PATHS.map((path) => ({ [path]: regex })),
-    })
-      .select('conversationId messageId text content')
-      .sort({ createdAt: -1 })
-      .limit(SEARCH_LIMIT)
-      .lean<MatchedMessage[]>();
-    return toMatchMap(messages, (message) => snippetFromText(getMessageText(message), regex));
+      term,
+      MESSAGE_SEARCH_PATHS,
+      {
+        limit: SEARCH_LIMIT,
+        highlight: true,
+        fields: ['conversationId', 'messageId', 'text', 'content'],
+      },
+    );
+    return toMatchMap(docs, (message) => {
+      const highlighted = snippetFromHighlights(message.highlights ?? []);
+      if (highlighted.length || !snippetRegex) {
+        return highlighted;
+      }
+      return snippetFromText(getMessageText(message), snippetRegex);
+    });
   }
 
   /**
