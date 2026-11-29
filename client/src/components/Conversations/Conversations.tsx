@@ -239,7 +239,12 @@ const Conversations: FC<ConversationsProps> = ({
             return `header-${item.groupName}`;
           }
           if (item.type === 'convo') {
-            return `convo-${item.convo.conversationId}`;
+            const match = item.convo.searchMatch;
+            // rows showing a search snippet are taller, so measure them separately
+            const snippetKey = match
+              ? `-${match.messageId}-${match.snippet.reduce((n, s) => n + s.text.length, 0)}`
+              : '';
+            return `convo-${item.convo.conversationId}${snippetKey}`;
           }
           if (item.type === 'loading') {
             return 'loading';

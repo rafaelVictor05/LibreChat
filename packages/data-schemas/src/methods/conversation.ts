@@ -1,11 +1,27 @@
 import type { FilterQuery, Model, SortOrder } from 'mongoose';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { accentInsensitiveRegex, buildAtlasSearchStage } from '~/utils/search';
+import {
+  SEARCH_LIMIT,
+  getMessageText,
+  snippetFromText,
+  MESSAGE_SEARCH_PATHS,
+  buildAtlasSearchStage,
+  snippetFromHighlights,
+  accentInsensitiveRegex,
+} from '~/utils/search';
 import logger from '~/config/winston';
-import type { AppConfig, IConversation } from '~/types';
+import type { AtlasHighlight, SearchMatch, SnippetSegment } from '~/utils/search';
+import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { MessageMethods } from './message';
 import type { DeleteResult } from 'mongoose';
+
+/** A conversation listed by a search, with the message that matched (if any) */
+export type SearchedConversation = IConversation & { searchMatch?: SearchMatch };
+
+type MatchedMessage = Pick<IMessage, 'conversationId' | 'messageId' | 'text' | 'content'> & {
+  highlights?: AtlasHighlight[];
+};
 
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
@@ -31,7 +47,7 @@ export interface ConversationMethods {
       sortBy?: string;
       sortDirection?: string;
     },
-  ): Promise<{ conversations: IConversation[]; nextCursor: string | null }>;
+  ): Promise<{ conversations: SearchedConversation[]; nextCursor: string | null }>;
   getConvosQueried(
     user: string,
     convoIds: Array<{ conversationId: string }> | null,
@@ -265,6 +281,62 @@ export function createConversationMethods(
     return { title: accentInsensitiveRegex(term) };
   }
 
+  /** Keeps the first (best-ranked) matching message of each conversation */
+  function toMatchMap(
+    messages: MatchedMessage[],
+    getSnippet: (message: MatchedMessage) => SnippetSegment[],
+  ): Map<string, SearchMatch> {
+    const matches = new Map<string, SearchMatch>();
+    for (const message of messages) {
+      if (!message.conversationId || matches.has(message.conversationId)) {
+        continue;
+      }
+      matches.set(message.conversationId, {
+        messageId: message.messageId,
+        snippet: getSnippet(message),
+      });
+    }
+    return matches;
+  }
+
+  /**
+   * Conversations whose messages match `term`, mapped to their best match and a snippet:
+   * Atlas Search (ranked, with highlights) when it finds matches, otherwise regex.
+   */
+  async function findMessageMatches(user: string, term: string): Promise<Map<string, SearchMatch>> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    try {
+      const messages = await Message.aggregate<MatchedMessage>([
+        buildAtlasSearchStage(term, MESSAGE_SEARCH_PATHS, user, true),
+        { $limit: SEARCH_LIMIT },
+        {
+          $project: {
+            _id: 0,
+            conversationId: 1,
+            messageId: 1,
+            highlights: { $meta: 'searchHighlights' },
+          },
+        },
+      ]);
+      if (messages.length) {
+        return toMatchMap(messages, (message) => snippetFromHighlights(message.highlights ?? []));
+      }
+    } catch (error) {
+      logger.warn('[getConvosByCursor] Atlas Search unavailable, using regex fallback', error);
+    }
+
+    const regex = accentInsensitiveRegex(term);
+    const messages = await Message.find({
+      user,
+      $or: MESSAGE_SEARCH_PATHS.map((path) => ({ [path]: regex })),
+    })
+      .select('conversationId messageId text content')
+      .sort({ createdAt: -1 })
+      .limit(SEARCH_LIMIT)
+      .lean<MatchedMessage[]>();
+    return toMatchMap(messages, (message) => snippetFromText(getMessageText(message), regex));
+  }
+
   /**
    * Retrieves conversations using cursor-based pagination.
    */
@@ -307,8 +379,21 @@ export function createConversationMethods(
     } as FilterQuery<IConversation>);
 
     const hasMeili = typeof (Conversation as { meiliSearch?: unknown }).meiliSearch === 'function';
+    let searchMatches = new Map<string, SearchMatch>();
     if (search && !hasMeili) {
-      filters.push(await buildTitleSearchFilter(user, search.trim()));
+      const term = search.trim();
+      const [titleFilter, matches] = await Promise.all([
+        buildTitleSearchFilter(user, term),
+        findMessageMatches(user, term),
+      ]);
+      searchMatches = matches;
+      filters.push(
+        matches.size
+          ? ({
+              $or: [titleFilter, { conversationId: { $in: [...matches.keys()] } }],
+            } as FilterQuery<IConversation>)
+          : titleFilter,
+      );
     } else if (search) {
       try {
         const meiliResults = await (
@@ -400,7 +485,13 @@ export function createConversationMethods(
         nextCursor = Buffer.from(JSON.stringify(composite)).toString('base64');
       }
 
-      return { conversations: convos, nextCursor };
+      const conversations: SearchedConversation[] = searchMatches.size
+        ? convos.map((convo) => {
+            const searchMatch = searchMatches.get(convo.conversationId);
+            return searchMatch ? { ...convo, searchMatch } : convo;
+          })
+        : convos;
+      return { conversations, nextCursor };
     } catch (error) {
       logger.error('[getConvosByCursor] Error getting conversations', error);
       throw new Error('Error getting conversations');

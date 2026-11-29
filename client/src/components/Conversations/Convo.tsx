@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { useRecoilValue } from 'recoil';
+import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { Constants } from 'librechat-data-provider';
 import { useToastContext, useMediaQuery } from '@librechat/client';
@@ -36,6 +36,7 @@ export default function Conversation({
   const currentConvoId = useMemo(() => params.conversationId, [params.conversationId]);
   const updateConvoMutation = useUpdateConversationMutation(currentConvoId ?? '');
   const activeConvos = useRecoilValue(store.allConversationsSelector);
+  const setSearchTarget = useSetRecoilState(store.searchTargetMessageId);
   const isSmallScreen = useMediaQuery('(max-width: 768px)');
   const isShiftHeld = useShiftKey();
   const { conversationId, title = '' } = conversation;
@@ -160,7 +161,11 @@ export default function Conversation({
       document.title = title;
     }
 
-    navigateToConvo(conversation, {
+    const { searchMatch, ...convo } = conversation;
+    if (searchMatch) {
+      setSearchTarget(searchMatch.messageId);
+    }
+    navigateToConvo(convo, {
       currentConvoId,
       resetLatestMessage: !(conversationId ?? '') || conversationId === Constants.NEW_CONVO,
     });
@@ -181,7 +186,8 @@ export default function Conversation({
     <div
       ref={containerRef}
       className={cn(
-        'group relative flex h-12 w-full items-center rounded-lg outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-black dark:focus-visible:ring-white md:h-9',
+        'group relative flex w-full items-center rounded-lg outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-black dark:focus-visible:ring-white',
+        conversation.searchMatch?.snippet.length ? 'min-h-12 md:min-h-9' : 'h-12 md:h-9',
         isActiveConvo || isPopoverActive
           ? 'bg-surface-active-alt before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-full before:bg-black dark:before:bg-white'
           : 'hover:bg-surface-active-alt',
@@ -231,6 +237,7 @@ export default function Conversation({
           isActiveConvo={isActiveConvo}
           isPopoverActive={isPopoverActive}
           title={title}
+          snippet={conversation.searchMatch?.snippet}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
           localize={localize}
