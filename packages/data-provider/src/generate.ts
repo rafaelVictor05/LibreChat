@@ -446,7 +446,7 @@ export function validateSettingDefinitions(settings: SettingsConfiguration): voi
     // Validate optionType and conversation schema
     if (setting.optionType !== OptionTypes.Custom) {
       const conversationSchema =
-        tConversationSchema.shape[setting.key as keyof Omit<TConversation, 'disableParams'>];
+        tConversationSchema.shape[setting.key as keyof typeof tConversationSchema.shape];
       if (!conversationSchema) {
         errors.push({
           code: ZodIssueCode.custom,
